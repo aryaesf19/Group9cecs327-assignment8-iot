@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from db_source import Reading
+from db_source import SOURCE_PEER_DATABASE, SOURCE_REPLICATED, Reading
 from query_service import QueryService
 
 
@@ -12,7 +12,6 @@ class FakeSource:
         self,
         start_time,
         end_time,
-        replicated=False,
         device_ids=None,
         sensor_keywords=None,
     ):
@@ -93,6 +92,14 @@ def main():
     )
     distributed_moisture = distributed.moisture_query(now)
     assert "60.00% RH" in distributed_moisture
+
+    # Each reading is tagged with where it came from.
+    combined, _complete = distributed._local_and_peer_readings(
+        now - timedelta(hours=1), now
+    )
+    sources = {(reading.device_id, reading.source) for reading in combined}
+    assert ("peer-device", SOURCE_REPLICATED) in sources
+    assert ("peer-device", SOURCE_PEER_DATABASE) in sources
 
     # Two readings 2 hours apart: the gap means the sensor was off, so it must
     # not be counted as 2 hours of electricity use. The 3-minute pair counts.

@@ -9,6 +9,12 @@ class DatabaseSourceError(RuntimeError):
     pass
 
 
+# Where a reading was obtained, from the point of view of this server.
+SOURCE_LOCAL = "local"              # this house's own device, local database
+SOURCE_REPLICATED = "replicated"    # peer device, shared into the local database
+SOURCE_PEER_DATABASE = "peer database"  # peer device, read from the peer's database
+
+
 @dataclass(frozen=True)
 class Reading:
     timestamp: datetime
@@ -18,7 +24,7 @@ class Reading:
     device_name: str
     house_name: str
     database_name: str
-    replicated: bool = False
+    source: str = SOURCE_LOCAL
 
 
 PAYLOAD_METADATA_KEYS = {
@@ -172,7 +178,6 @@ class DataNizDatabase:
         self,
         start_time,
         end_time,
-        replicated=False,
         device_ids=None,
         sensor_keywords=None,
     ):
@@ -254,7 +259,6 @@ class DataNizDatabase:
                         device_name=device_name,
                         house_name=self.house_name,
                         database_name=self.database_name,
-                        replicated=replicated,
                     )
                 )
 

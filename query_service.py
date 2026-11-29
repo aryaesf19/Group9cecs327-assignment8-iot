@@ -1,11 +1,17 @@
 """Assignment 8 query calculations and forward-only replication handling."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from statistics import mean
 from zoneinfo import ZoneInfo
 
-from db_source import DataNizDatabase, Reading
+from db_source import (
+    SOURCE_LOCAL,
+    SOURCE_PEER_DATABASE,
+    SOURCE_REPLICATED,
+    DataNizDatabase,
+)
 from reading_tree import ReadingTree
 
 
@@ -41,6 +47,11 @@ def _contains(sensor_name, text):
 
 def _average(values):
     return mean(values) if values else None
+
+
+def _source_counts(readings):
+    """Count readings by where they came from (local, replicated, peer database)."""
+    return Counter(reading.source for reading in readings)
 
 
 class QueryService:
@@ -123,18 +134,21 @@ class QueryService:
 
         for reading in local_rows:
             if reading.device_id in self.peer_device_ids:
+                # Shared rows from before the sharing start time are ignored;
+                # that period is read from the peer database instead, so
+                # nothing is counted twice.
                 if reading.timestamp >= self.sharing_start_time:
                     local_shared_rows_for_house_b.append(
-                        Reading(
-                            **{
-                                **reading.__dict__,
-                                "house_name": self.peer_house_name,
-                                "replicated": True,
-                            }
+                        replace(
+                            reading,
+                            house_name=self.peer_house_name,
+                            source=SOURCE_REPLICATED,
                         )
                     )
             else:
-                local_rows_for_house_a.append(reading)
+                local_rows_for_house_a.append(
+                    replace(reading, source=SOURCE_LOCAL)
+                )
 
         peer_before_share_end = min(end_time, self.sharing_start_time)
         peer_rows_before_share = []
@@ -153,12 +167,10 @@ class QueryService:
 
         for reading in peer_rows_before_share:
             combined.append(
-                Reading(
-                    **{
-                        **reading.__dict__,
-                        "house_name": self.peer_house_name,
-                        "replicated": False,
-                    }
+                replace(
+                    reading,
+                    house_name=self.peer_house_name,
+                    source=SOURCE_PEER_DATABASE,
                 )
             )
 
