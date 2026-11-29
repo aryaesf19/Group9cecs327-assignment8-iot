@@ -8,6 +8,9 @@ from query_protocol import (
 )
 
 
+RESPONSE_TIMEOUT_SECONDS = 120
+
+
 def get_server_ip():
     while True:
         server_ip = input("Enter the server IP address: ").strip()
@@ -66,6 +69,9 @@ def start_client():
 
     try:
         with socket.create_connection((server_ip, port), timeout=10) as client_socket:
+            # Connecting should be quick, but a distributed query can read two
+            # cloud databases, so allow more time for each response.
+            client_socket.settimeout(RESPONSE_TIMEOUT_SECONDS)
             print("Connected to the server.")
             print("Enter one of the supported Assignment 8 queries:")
             for query in SUPPORTED_QUERIES.values():
@@ -102,7 +108,10 @@ def start_client():
         print("The server refused the connection.")
 
     except socket.timeout:
-        print("The connection timed out.")
+        print(
+            "The server did not respond in time. Check that the server is "
+            "running and that its databases are reachable."
+        )
 
     except OSError as error:
         print("Network error:", error)
