@@ -59,12 +59,20 @@ def start_server():
         server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server_socket.bind(("", port))
         server_socket.listen(5)
+        # On Windows, a blocking accept() ignores Ctrl+C. Waking up once per
+        # second lets the KeyboardInterrupt stop the server promptly.
+        server_socket.settimeout(1.0)
 
         print(f"Server is listening on port {port}.")
-        print("Waiting for a client connection...")
+        print("Waiting for a client connection... (press Ctrl+C to stop)")
 
         while True:
-            client_socket, client_address = server_socket.accept()
+            try:
+                client_socket, client_address = server_socket.accept()
+            except socket.timeout:
+                continue
+
+            client_socket.settimeout(None)
             print(f"Client connected from {client_address}")
 
             with client_socket:
