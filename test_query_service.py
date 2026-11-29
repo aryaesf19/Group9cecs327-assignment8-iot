@@ -8,11 +8,12 @@ class FakeSource:
     def __init__(self, readings):
         self.readings = readings
 
-    def fetch_readings(self, start_time, end_time, replicated=False):
+    def fetch_readings(self, start_time, end_time, replicated=False, device_ids=None):
         return [
             reading
             for reading in self.readings
             if start_time <= reading.timestamp < end_time
+            and (not device_ids or reading.device_id in device_ids)
         ]
 
 
@@ -66,7 +67,16 @@ def main():
             80,
             device_id="peer-device",
             house="House B",
-        )
+        ),
+        # A device that does not belong to the peer house must be ignored
+        # when reading the peer database.
+        make_reading(
+            now - timedelta(minutes=8),
+            "moisture-sensor",
+            0,
+            device_id="not-a-peer-device",
+            house="House B",
+        ),
     ]
     distributed = QueryService(
         FakeSource(local_rows),

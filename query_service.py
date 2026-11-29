@@ -125,9 +125,12 @@ class QueryService:
         peer_rows_before_share = []
 
         if start_time < peer_before_share_end:
+            # Only the teammate's own devices are read from their database,
+            # so local devices are never counted twice or mislabeled.
             peer_rows_before_share = self.peer_source.fetch_readings(
                 start_time,
                 peer_before_share_end,
+                device_ids=self.peer_device_ids,
             )
 
         combined = local_rows_for_house_a + local_shared_rows_for_house_b
