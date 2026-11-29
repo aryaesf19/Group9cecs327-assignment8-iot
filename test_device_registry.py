@@ -1,0 +1,49 @@
+import unittest
+
+from device_registry import build_device_registry, find_device
+
+
+class DeviceRegistryTests(unittest.TestCase):
+    def test_indexes_parent_and_asset_ids_to_same_device(self):
+        registry = build_device_registry(
+            [
+                {
+                    "parent_asset_uid": "parent-1",
+                    "asset_uid": "asset-1",
+                    "name": "fridge2",
+                    "device_type": "refrigerator",
+                }
+            ],
+            house_name="House B",
+            database_name="peer database",
+        )
+
+        self.assertIs(registry["parent-1"], registry["asset-1"])
+        self.assertEqual(registry["asset-1"].device_name, "fridge2")
+        self.assertEqual(registry["asset-1"].device_type, "refrigerator")
+        self.assertEqual(registry["asset-1"].house_name, "House B")
+        self.assertEqual(registry["asset-1"].database_name, "peer database")
+
+    def test_accepts_camel_case_metadata_and_infers_type_from_name(self):
+        registry = build_device_registry(
+            [{"deviceId": "dish-1", "deviceName": "dishwasher"}],
+            house_name="House A",
+        )
+
+        self.assertEqual(registry["dish-1"].device_type, "dishwasher")
+
+    def test_skips_rows_without_device_identifier(self):
+        self.assertEqual(
+            build_device_registry([{"name": "fridge1"}], house_name="House A"),
+            {},
+        )
+
+    def test_unknown_device_gets_a_safe_fallback(self):
+        device = find_device({}, "unknown-id", house_name="House A")
+        self.assertEqual(device.device_name, "unknown-id")
+        self.assertEqual(device.device_type, "unknown")
+        self.assertEqual(device.house_name, "House A")
+
+
+if __name__ == "__main__":
+    unittest.main()
