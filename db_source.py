@@ -168,18 +168,31 @@ class DataNizDatabase:
 
         return metadata
 
-    def fetch_readings(self, start_time, end_time, replicated=False):
+    def fetch_readings(self, start_time, end_time, replicated=False, device_ids=None):
+        """Return readings in [start_time, end_time).
+
+        When device_ids is given, only readings whose payload
+        parent_asset_uid is in that set are returned. This is used when
+        reading the teammate's original database, so only that house's own
+        devices are pulled in.
+        """
         query = f"""
             SELECT payload, time
             FROM {self.readings_table}
             WHERE time >= %s AND time < %s
-            ORDER BY time ASC
         """
+        params = [start_time, end_time]
+
+        if device_ids:
+            query += " AND payload->>'parent_asset_uid' = ANY(%s)"
+            params.append(sorted(device_ids))
+
+        query += " ORDER BY time ASC"
 
         try:
             with self._connect() as connection:
                 with connection.cursor() as cursor:
-                    cursor.execute(query, (start_time, end_time))
+                    cursor.execute(query, params)
                     rows = cursor.fetchall()
         except Exception as error:
             raise DatabaseSourceError(
