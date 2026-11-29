@@ -45,6 +45,7 @@ class AppConfig:
     sharing_start_time: datetime | None
     voltage: float
     water_cycle_minutes: float
+    max_reading_gap_minutes: float
     readings_table: str
     metadata_table: str
     peer_device_ids: frozenset[str]
@@ -66,6 +67,7 @@ class AppConfig:
             sharing_start_time=_parse_timestamp(os.getenv("SHARING_START_TIME")),
             voltage=float(os.getenv("HOUSE_VOLTAGE", "120")),
             water_cycle_minutes=float(os.getenv("WATER_CYCLE_MINUTES", "60")),
+            max_reading_gap_minutes=float(os.getenv("MAX_READING_GAP_MINUTES", "10")),
             readings_table=readings_table,
             metadata_table=metadata_table,
             peer_device_ids=_parse_device_ids(os.getenv("PEER_DEVICE_IDS")),

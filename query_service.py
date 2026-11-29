@@ -46,6 +46,7 @@ class QueryService:
         peer_device_ids=frozenset(),
         voltage=120.0,
         water_cycle_minutes=60.0,
+        max_reading_gap_minutes=10.0,
     ):
         self.local_source = local_source
         self.peer_source = peer_source
@@ -55,6 +56,7 @@ class QueryService:
         self.peer_device_ids = set(peer_device_ids)
         self.voltage = voltage
         self.water_cycle_minutes = water_cycle_minutes
+        self.max_reading_gap_hours = max_reading_gap_minutes / 60
 
     @classmethod
     def from_config(cls, config):
@@ -85,6 +87,7 @@ class QueryService:
             peer_device_ids=config.peer_device_ids,
             voltage=config.voltage,
             water_cycle_minutes=config.water_cycle_minutes,
+            max_reading_gap_minutes=config.max_reading_gap_minutes,
         )
 
     def _local_and_peer_readings(self, start_time, end_time):
@@ -223,7 +226,7 @@ class QueryService:
         return "\n".join(lines)
 
     @staticmethod
-    def _integrate_energy(readings, voltage):
+    def _integrate_energy(readings, voltage, max_gap_hours=None):
         grouped = defaultdict(list)
 
         for reading in readings:
@@ -238,6 +241,11 @@ class QueryService:
                 hours = (second.timestamp - first.timestamp).total_seconds() / 3600
 
                 if hours <= 0:
+                    continue
+
+                # A long gap means the sensor was off or no data arrived.
+                # Counting it would assume the appliance ran the whole time.
+                if max_gap_hours is not None and hours > max_gap_hours:
                     continue
 
                 # Trapezoidal integration: average current over the interval
@@ -256,7 +264,9 @@ class QueryService:
             if _contains(reading.sensor_name, "ammeter")
             or _contains(reading.sensor_name, "current")
         ]
-        house_kwh = self._integrate_energy(ammeter_readings, self.voltage)
+        house_kwh = self._integrate_energy(
+            ammeter_readings, self.voltage, self.max_reading_gap_hours
+        )
 
         if not house_kwh:
             return "No electricity readings were found for the past 24 hours."

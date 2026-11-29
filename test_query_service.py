@@ -87,6 +87,17 @@ def main():
     distributed_moisture = distributed.moisture_query(now)
     assert "60.00% RH" in distributed_moisture
 
+    # Two readings 2 hours apart: the gap means the sensor was off, so it must
+    # not be counted as 2 hours of electricity use. The 3-minute pair counts.
+    gap_readings = [
+        make_reading(now - timedelta(hours=3), "ammeter", 10),
+        make_reading(now - timedelta(hours=1), "ammeter", 10),
+        make_reading(now - timedelta(minutes=57), "ammeter", 10),
+    ]
+    house_kwh = QueryService._integrate_energy(gap_readings, 120, max_gap_hours=10 / 60)
+    # Only the 3-minute interval counts: 10 A x 120 V x 0.05 h = 0.06 kWh.
+    assert abs(house_kwh["House A"] - 0.06) < 1e-9
+
     print("Query-service tests passed.")
 
 
