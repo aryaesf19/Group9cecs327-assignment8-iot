@@ -4,15 +4,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 
+from device_registry import build_device_registry, find_device
+
 
 class DatabaseSourceError(RuntimeError):
     pass
-
-
-# Where a reading was obtained, from the point of view of this server.
-SOURCE_LOCAL = "local"              # this house's own device, local database
-SOURCE_REPLICATED = "replicated"    # peer device, shared into the local database
-SOURCE_PEER_DATABASE = "peer database"  # peer device, read from the peer's database
 
 
 @dataclass(frozen=True)
@@ -24,7 +20,8 @@ class Reading:
     device_name: str
     house_name: str
     database_name: str
-    source: str = SOURCE_LOCAL
+    replicated: bool = False
+    device_type: str = "unknown"
 
 
 PAYLOAD_METADATA_KEYS = {
@@ -33,6 +30,9 @@ PAYLOAD_METADATA_KEYS = {
     "parent_asset_uid",
     "asset_uid",
     "board_name",
+    "device_id",
+    "device_name",
+    "device_type",
 }
 
 
@@ -75,48 +75,10 @@ def _payload_timestamp(payload, database_time):
     return _as_utc(database_time)
 
 
-def _first_value(record, names):
-    lowered = {str(key).casefold(): value for key, value in record.items()}
-
-    for name in names:
-        value = lowered.get(name.casefold())
-        if value not in (None, ""):
-            return str(value)
-
-    return ""
-
-
 def metadata_device_index(metadata_rows):
-    """Build a best-effort device-ID-to-name index from DataNiz metadata.
-
-    DataNiz metadata schemas can vary by account/version, so the raw metadata
-    is retained and common field names are recognized without hard-coding one
-    schema. The final device-to-house mapping remains configurable.
-    """
-    index = {}
-
-    for row in metadata_rows:
-        if not isinstance(row, dict):
-            continue
-
-        device_id = _first_value(
-            row,
-            (
-                "device_id",
-                "deviceid",
-                "parent_asset_uid",
-                "parentassetuid",
-            ),
-        )
-        device_name = _first_value(
-            row,
-            ("device_name", "devicename", "name", "device"),
-        )
-
-        if device_id:
-            index[device_id] = device_name or device_id
-
-    return index
+    """Keep the earlier ID-to-name helper as a view of the full registry."""
+    registry = build_device_registry(metadata_rows, house_name="")
+    return {device_id: device.device_name for device_id, device in registry.items()}
 
 
 class DataNizDatabase:
@@ -174,60 +136,29 @@ class DataNizDatabase:
 
         return metadata
 
-    def fetch_readings(
-        self,
-        start_time,
-        end_time,
-        device_ids=None,
-        sensor_keywords=None,
-    ):
-        """Return readings in [start_time, end_time).
-
-        When device_ids is given, only readings whose payload
-        parent_asset_uid is in that set are returned. This is used when
-        reading the teammate's original database, so only that house's own
-        devices are pulled in.
-
-        When sensor_keywords is given (for example ("moisture",)), only
-        payloads mentioning one of those words are transferred. This keeps a
-        30-day query from downloading every unrelated sensor reading.
-        """
+    def fetch_readings(self, start_time, end_time, replicated=False):
         query = f"""
             SELECT payload, time
             FROM {self.readings_table}
             WHERE time >= %s AND time < %s
+            ORDER BY time ASC
         """
-        params = [start_time, end_time]
-
-        if device_ids:
-            query += " AND payload->>'parent_asset_uid' = ANY(%s)"
-            params.append(sorted(device_ids))
-
-        if sensor_keywords:
-            query += " AND payload::text ILIKE ANY(%s)"
-            params.append([f"%{keyword}%" for keyword in sensor_keywords])
-
-        query += " ORDER BY time ASC"
 
         try:
             with self._connect() as connection:
                 with connection.cursor() as cursor:
-                    cursor.execute(query, params)
+                    cursor.execute(query, (start_time, end_time))
                     rows = cursor.fetchall()
         except Exception as error:
             raise DatabaseSourceError(
                 f"Could not read {self.readings_table} from {self.database_name}: {error}"
             ) from error
 
-        metadata_index = {}
-
-        try:
-            metadata_index = metadata_device_index(self.fetch_metadata())
-        except DatabaseSourceError:
-            # DataNiz metadata is required by the final assignment design, but
-            # allowing the local code to return raw readings makes early testing
-            # possible while metadata configuration is being verified.
-            metadata_index = {}
+        device_registry = build_device_registry(
+            self.fetch_metadata(),
+            house_name=self.house_name,
+            database_name=self.database_name,
+        )
 
         readings = []
 
@@ -238,11 +169,23 @@ class DataNizDatabase:
             if timestamp is None:
                 continue
 
-            device_id = str(payload.get("parent_asset_uid", ""))
-            device_name = metadata_index.get(device_id, device_id)
+            device_id = str(
+                payload.get("parent_asset_uid")
+                or payload.get("device_id")
+                or payload.get("asset_uid")
+                or ""
+            )
+            device = find_device(
+                device_registry,
+                device_id,
+                house_name=self.house_name,
+                database_name=self.database_name,
+            )
 
             for key, raw_value in payload.items():
-                if key in PAYLOAD_METADATA_KEYS:
+                if str(key).casefold() in {
+                    metadata_key.casefold() for metadata_key in PAYLOAD_METADATA_KEYS
+                }:
                     continue
 
                 try:
@@ -256,9 +199,11 @@ class DataNizDatabase:
                         sensor_name=str(key),
                         value=numeric_value,
                         device_id=device_id,
-                        device_name=device_name,
+                        device_name=device.device_name,
                         house_name=self.house_name,
                         database_name=self.database_name,
+                        replicated=replicated,
+                        device_type=device.device_type,
                     )
                 )
 

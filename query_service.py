@@ -1,37 +1,19 @@
 """Assignment 8 query calculations and forward-only replication handling."""
 
-from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from statistics import mean
-from zoneinfo import ZoneInfo
 
-from db_source import (
-    SOURCE_LOCAL,
-    SOURCE_PEER_DATABASE,
-    SOURCE_REPLICATED,
-    DatabaseSourceError,
-    DataNizDatabase,
-)
-from reading_tree import ReadingTree
-
-
-PACIFIC = ZoneInfo("America/Los_Angeles")
+from db_source import DataNizDatabase, Reading
+from units import amps_to_kwh, format_pacific_timestamp, water_per_cycle_gallons
 
 
 class QueryServiceError(RuntimeError):
     pass
 
 
-SUMMARY_WINDOWS = (
-    ("past hour", timedelta(hours=1)),
-    ("past week", timedelta(days=7)),
-    ("past month", timedelta(days=30)),
-)
-
-MOISTURE_KEYWORDS = ("moisture", "humidity")
-WATER_KEYWORDS = ("water",)
-ELECTRICITY_KEYWORDS = ("ammeter", "current")
+def _window_start(now, duration):
+    return now - duration
 
 
 def _format_number(value, digits=2):
@@ -39,7 +21,7 @@ def _format_number(value, digits=2):
 
 
 def _format_pacific(timestamp):
-    return timestamp.astimezone(PACIFIC).strftime("%Y-%m-%d %I:%M:%S %p %Z")
+    return format_pacific_timestamp(timestamp)
 
 
 def _contains(sensor_name, text):
@@ -50,74 +32,15 @@ def _average(values):
     return mean(values) if values else None
 
 
-def _source_counts(readings):
-    """Count readings by where they came from (local, replicated, peer database)."""
-    return Counter(reading.source for reading in readings)
+def _device_names(readings):
+    return sorted(
+        {reading.device_name for reading in readings if reading.device_name},
+        key=str.casefold,
+    )
 
 
-def _format_short_pacific(timestamp):
-    # %Z prints PST or PDT, whichever was in effect at that moment.
-    return timestamp.astimezone(PACIFIC).strftime("%b %d %I:%M %p %Z")
-
-
-def _format_sources(readings):
-    counts = _source_counts(readings)
-    parts = [
-        f"{counts[source]} {source}"
-        for source in (SOURCE_LOCAL, SOURCE_REPLICATED, SOURCE_PEER_DATABASE)
-        if counts[source]
-    ]
-    return ", ".join(parts) if parts else "none"
-
-
-@dataclass(frozen=True)
-class Coverage:
-    """What the fetched data can and cannot answer.
-
-    The local database always holds this house's full history, but holds the
-    peer house's data only from sharing_start onward (forward-only
-    replication). Anything earlier must come from the peer database.
-    """
-
-    peer_configured: bool
-    sharing_start: datetime | None = None
-    peer_history_loaded: bool = False
-    peer_error: str | None = None
-
-    def needs_peer_history(self, window_start):
-        return self.peer_configured and window_start < self.sharing_start
-
-    def is_complete(self, window_start):
-        if not self.peer_configured:
-            return False
-        if self.needs_peer_history(window_start):
-            return self.peer_history_loaded
-        return True
-
-    def describe(self, window_start, peer_house_name):
-        if not self.peer_configured:
-            return "local house only (peer sharing is not configured)"
-
-        shared_since = _format_short_pacific(self.sharing_start)
-
-        if not self.needs_peer_history(window_start):
-            return (
-                f"complete; the window is after sharing began ({shared_since}), "
-                f"so {peer_house_name} data comes from the local replicated copy"
-            )
-
-        if self.peer_history_loaded:
-            return (
-                f"complete; {peer_house_name} data before {shared_since} was "
-                f"retrieved from {peer_house_name}'s database, and later data "
-                "from the local replicated copy"
-            )
-
-        return (
-            f"INCOMPLETE; {peer_house_name} data before {shared_since} is "
-            f"missing because {peer_house_name}'s database could not be read "
-            f"({self.peer_error})"
-        )
+def _format_device_list(readings):
+    return ", ".join(_device_names(readings)) or "unknown device"
 
 
 class QueryService:
@@ -131,7 +54,6 @@ class QueryService:
         peer_device_ids=frozenset(),
         voltage=120.0,
         water_cycle_minutes=60.0,
-        max_reading_gap_minutes=10.0,
     ):
         self.local_source = local_source
         self.peer_source = peer_source
@@ -141,7 +63,6 @@ class QueryService:
         self.peer_device_ids = set(peer_device_ids)
         self.voltage = voltage
         self.water_cycle_minutes = water_cycle_minutes
-        self.max_reading_gap_hours = max_reading_gap_minutes / 60
 
     @classmethod
     def from_config(cls, config):
@@ -172,18 +93,13 @@ class QueryService:
             peer_device_ids=config.peer_device_ids,
             voltage=config.voltage,
             water_cycle_minutes=config.water_cycle_minutes,
-            max_reading_gap_minutes=config.max_reading_gap_minutes,
         )
 
-    def _local_and_peer_readings(self, start_time, end_time, sensor_keywords=None):
-        local_rows = self.local_source.fetch_readings(
-            start_time,
-            end_time,
-            sensor_keywords=sensor_keywords,
-        )
+    def _local_and_peer_readings(self, start_time, end_time):
+        local_rows = self.local_source.fetch_readings(start_time, end_time)
 
         if self.peer_source is None:
-            return local_rows, Coverage(peer_configured=False)
+            return local_rows, False
 
         if self.sharing_start_time is None:
             raise QueryServiceError(
@@ -200,183 +116,125 @@ class QueryService:
 
         for reading in local_rows:
             if reading.device_id in self.peer_device_ids:
-                # Shared rows from before the sharing start time are ignored;
-                # that period is read from the peer database instead, so
-                # nothing is counted twice.
                 if reading.timestamp >= self.sharing_start_time:
                     local_shared_rows_for_house_b.append(
-                        replace(
-                            reading,
-                            house_name=self.peer_house_name,
-                            source=SOURCE_REPLICATED,
+                        Reading(
+                            **{
+                                **reading.__dict__,
+                                "house_name": self.peer_house_name,
+                                "replicated": True,
+                            }
                         )
                     )
             else:
-                local_rows_for_house_a.append(
-                    replace(reading, source=SOURCE_LOCAL)
-                )
+                local_rows_for_house_a.append(reading)
 
         peer_before_share_end = min(end_time, self.sharing_start_time)
         peer_rows_before_share = []
-        peer_history_loaded = True
-        peer_error = None
 
         if start_time < peer_before_share_end:
-            # The local database cannot answer for the peer house before
-            # sharing began, so that history is read from the peer database.
-            # Only the teammate's own devices are read, so local devices are
-            # never counted twice or mislabeled.
-            try:
-                peer_rows_before_share = self.peer_source.fetch_readings(
-                    start_time,
-                    peer_before_share_end,
-                    device_ids=self.peer_device_ids,
-                    sensor_keywords=sensor_keywords,
-                )
-            except DatabaseSourceError as error:
-                # Answer with what is available and report the gap, rather
-                # than failing the whole query.
-                peer_history_loaded = False
-                peer_error = str(error)
+            peer_rows_before_share = self.peer_source.fetch_readings(
+                start_time,
+                peer_before_share_end,
+            )
 
         combined = local_rows_for_house_a + local_shared_rows_for_house_b
 
         for reading in peer_rows_before_share:
             combined.append(
-                replace(
-                    reading,
-                    house_name=self.peer_house_name,
-                    source=SOURCE_PEER_DATABASE,
+                Reading(
+                    **{
+                        **reading.__dict__,
+                        "house_name": self.peer_house_name,
+                        "replicated": False,
+                    }
                 )
             )
 
-        coverage = Coverage(
-            peer_configured=True,
-            sharing_start=self.sharing_start_time,
-            peer_history_loaded=peer_history_loaded,
-            peer_error=peer_error,
-        )
-        return combined, coverage
+        return combined, True
 
-    def _load_tree(self, now, longest_window, sensor_keywords):
-        """Fetch each source once for the longest window and index it by time.
-
-        Shorter windows (past hour, past week) are answered with range
-        searches on the tree instead of extra database round trips.
-        """
-        readings, coverage = self._local_and_peer_readings(
-            now - longest_window,
-            now,
-            sensor_keywords,
-        )
-        return ReadingTree(readings), coverage
-
-    def _house_names(self):
-        return (self.local_house_name, self.peer_house_name)
-
-    def _by_house(self, readings):
-        grouped = defaultdict(list)
-        for reading in readings:
-            grouped[reading.house_name].append(reading)
-        return grouped
-
-    def _window_header(self, label, start, end):
-        return (
-            f"- {label} ({_format_short_pacific(start)} to "
-            f"{_format_short_pacific(end)}):"
-        )
-
-    def _window_footer(self, readings, coverage, window_start):
-        return [
-            f"    Sources: {_format_sources(readings)}",
-            f"    Coverage: {coverage.describe(window_start, self.peer_house_name)}",
-        ]
+    def _readings_for_window(self, now, duration):
+        end_time = now
+        start_time = _window_start(now, duration)
+        return self._local_and_peer_readings(start_time, end_time)
 
     def moisture_query(self, now=None):
         now = now or datetime.now(timezone.utc)
-        longest = max(duration for _label, duration in SUMMARY_WINDOWS)
-        tree, coverage = self._load_tree(now, longest, MOISTURE_KEYWORDS)
-        lines = ["Average refrigerator moisture (percent relative humidity):"]
+        windows = (
+            ("past hour", timedelta(hours=1)),
+            ("past week", timedelta(days=7)),
+            ("past month", timedelta(days=30)),
+        )
+        lines = ["Average refrigerator moisture (percent RH):"]
 
-        for label, duration in SUMMARY_WINDOWS:
-            window_start = now - duration
-            readings = [
+        for label, duration in windows:
+            readings, complete = self._readings_for_window(now, duration)
+            moisture_readings = [
                 reading
-                for reading in tree.range(window_start, now)
-                if any(_contains(reading.sensor_name, word) for word in MOISTURE_KEYWORDS)
+                for reading in readings
+                if _contains(reading.sensor_name, "moisture")
+                or _contains(reading.sensor_name, "humidity")
             ]
-            by_house = self._by_house(readings)
-            lines.append(self._window_header(label, window_start, now))
+            moisture_values = [reading.value for reading in moisture_readings]
 
-            for house_name in self._house_names():
-                values = [reading.value for reading in by_house.get(house_name, [])]
-                if values:
-                    lines.append(
-                        f"    {house_name}: {_format_number(_average(values))}% RH "
-                        f"({len(values)} readings)"
-                    )
-                else:
-                    lines.append(f"    {house_name}: no readings")
+            if moisture_values:
+                result = f"{_format_number(_average(moisture_values))}% RH"
+                result += f" ({len(moisture_values)} readings; devices: "
+                result += f"{_format_device_list(moisture_readings)})"
+            else:
+                result = "no matching readings"
 
-            if readings:
-                all_values = [reading.value for reading in readings]
-                lines.append(
-                    f"    All fridges: {_format_number(_average(all_values))}% RH"
-                )
+            if not complete:
+                result += " [local database only; peer sharing is not configured]"
 
-            lines.extend(self._window_footer(readings, coverage, window_start))
+            lines.append(f"- {label}: {result}")
 
         return "\n".join(lines)
 
-    def _gallons_per_cycle(self, flow_values_lpm):
-        # DataNiz reports this sensor as L/min. The cycle length is an
-        # explicit, configurable assumption documented in the README.
-        liters = _average(flow_values_lpm) * self.water_cycle_minutes
-        return liters * 0.2641720524
-
     def water_query(self, now=None):
         now = now or datetime.now(timezone.utc)
-        longest = max(duration for _label, duration in SUMMARY_WINDOWS)
-        tree, coverage = self._load_tree(now, longest, WATER_KEYWORDS)
+        windows = (
+            ("past hour", timedelta(hours=1)),
+            ("past week", timedelta(days=7)),
+            ("past month", timedelta(days=30)),
+        )
         lines = [
-            "Average dishwasher water consumption per cycle "
-            f"(gallons; cycle = {self.water_cycle_minutes:g} minutes):"
+            "Average dishwasher water consumption per configured cycle "
+            f"({self.water_cycle_minutes:g} minutes, gallons):"
         ]
 
-        for label, duration in SUMMARY_WINDOWS:
-            window_start = now - duration
-            readings = [
+        for label, duration in windows:
+            readings, complete = self._readings_for_window(now, duration)
+            water_readings = [
                 reading
-                for reading in tree.range(window_start, now)
+                for reading in readings
                 if _contains(reading.sensor_name, "water")
             ]
-            by_house = self._by_house(readings)
-            lines.append(self._window_header(label, window_start, now))
+            water_values_lpm = [reading.value for reading in water_readings]
 
-            for house_name in self._house_names():
-                values = [reading.value for reading in by_house.get(house_name, [])]
-                if values:
-                    lines.append(
-                        f"    {house_name}: "
-                        f"{_format_number(self._gallons_per_cycle(values))} gal "
-                        f"({len(values)} readings)"
-                    )
-                else:
-                    lines.append(f"    {house_name}: no readings")
-
-            if readings:
-                all_values = [reading.value for reading in readings]
-                lines.append(
-                    "    All dishwashers: "
-                    f"{_format_number(self._gallons_per_cycle(all_values))} gal"
+            if water_values_lpm:
+                # DataNiz reports this sensor as L/min. This explicit cycle
+                # duration is documented and can be changed in configuration
+                # once the team confirms the intended cycle assumption.
+                gallons_per_cycle = water_per_cycle_gallons(
+                    _average(water_values_lpm),
+                    self.water_cycle_minutes,
                 )
+                result = f"{_format_number(gallons_per_cycle)} gal/cycle"
+                result += f" ({len(water_values_lpm)} readings; devices: "
+                result += f"{_format_device_list(water_readings)})"
+            else:
+                result = "no matching readings"
 
-            lines.extend(self._window_footer(readings, coverage, window_start))
+            if not complete:
+                result += " [local database only; peer sharing is not configured]"
+
+            lines.append(f"- {label}: {result}")
 
         return "\n".join(lines)
 
     @staticmethod
-    def _integrate_energy(readings, voltage, max_gap_hours=None):
+    def _integrate_energy(readings, voltage):
         grouped = defaultdict(list)
 
         for reading in readings:
@@ -393,59 +251,53 @@ class QueryService:
                 if hours <= 0:
                     continue
 
-                # A long gap means the sensor was off or no data arrived.
-                # Counting it would assume the appliance ran the whole time.
-                if max_gap_hours is not None and hours > max_gap_hours:
-                    continue
-
                 # Trapezoidal integration: average current over the interval
                 # multiplied by voltage and elapsed time.
                 average_amps = (first.value + second.value) / 2
-                house_kwh[house_name] += average_amps * voltage * hours / 1000
+                house_kwh[house_name] += amps_to_kwh(average_amps, voltage, hours)
 
         return house_kwh
 
     def electricity_query(self, now=None):
         now = now or datetime.now(timezone.utc)
-        window_start = now - timedelta(hours=24)
-        tree, coverage = self._load_tree(now, timedelta(hours=24), ELECTRICITY_KEYWORDS)
+        readings, complete = self._readings_for_window(now, timedelta(hours=24))
         ammeter_readings = [
             reading
-            for reading in tree.range(window_start, now)
-            if any(_contains(reading.sensor_name, word) for word in ELECTRICITY_KEYWORDS)
+            for reading in readings
+            if _contains(reading.sensor_name, "ammeter")
+            or _contains(reading.sensor_name, "current")
         ]
-        house_kwh = self._integrate_energy(
-            ammeter_readings, self.voltage, self.max_reading_gap_hours
-        )
+        house_kwh = self._integrate_energy(ammeter_readings, self.voltage)
+        devices_by_house = defaultdict(set)
+        for reading in ammeter_readings:
+            devices_by_house[reading.house_name].add(reading.device_name)
 
         if not house_kwh:
             return "No electricity readings were found for the past 24 hours."
 
-        by_house = self._by_house(ammeter_readings)
         lines = [
             "Electricity usage for the past 24 hours "
-            f"({_format_short_pacific(window_start)} to "
-            f"{_format_short_pacific(now)}, estimated at {self.voltage:g} V):"
+            f"(estimated at {self.voltage:g} V):"
         ]
 
-        for house_name in self._house_names():
+        for house_name in (self.local_house_name, self.peer_house_name):
             if house_name in house_kwh:
+                device_names = ", ".join(
+                    sorted(devices_by_house[house_name], key=str.casefold)
+                ) or "unknown device"
                 lines.append(
                     f"- {house_name}: {_format_number(house_kwh[house_name])} kWh "
-                    f"({len(by_house[house_name])} current readings)"
+                    f"(devices: {device_names})"
                 )
 
-        if not coverage.is_complete(window_start) and coverage.peer_configured:
+        available_houses = list(house_kwh)
+
+        if len(available_houses) >= 2:
+            first, second = available_houses[:2]
+            difference = abs(house_kwh[first] - house_kwh[second])
+            higher = first if house_kwh[first] > house_kwh[second] else second
             lines.append(
-                "- Higher usage: not reported, because "
-                f"{self.peer_house_name}'s data for this window is incomplete."
-            )
-        elif all(house_name in house_kwh for house_name in self._house_names()):
-            local_kwh = house_kwh[self.local_house_name]
-            peer_kwh = house_kwh[self.peer_house_name]
-            higher = self.local_house_name if local_kwh >= peer_kwh else self.peer_house_name
-            lines.append(
-                f"- Higher usage: {higher} by {_format_number(abs(local_kwh - peer_kwh))} kWh"
+                f"- Higher usage: {higher} by {_format_number(difference)} kWh"
             )
         else:
             lines.append(
@@ -453,9 +305,8 @@ class QueryService:
                 "configuration are available."
             )
 
-        lines.append(f"- Sources: {_format_sources(ammeter_readings)}")
-        lines.append(
-            f"- Coverage: {coverage.describe(window_start, self.peer_house_name)}"
-        )
+        if not complete:
+            lines.append("- Status: local database only; peer sharing is not configured.")
+
         lines.append(f"- Query time: {_format_pacific(now)}")
         return "\n".join(lines)
