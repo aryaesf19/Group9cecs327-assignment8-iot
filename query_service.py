@@ -6,6 +6,7 @@ from statistics import mean
 from zoneinfo import ZoneInfo
 
 from db_source import DataNizDatabase, Reading
+from reading_tree import ReadingTree
 
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -15,8 +16,15 @@ class QueryServiceError(RuntimeError):
     pass
 
 
-def _window_start(now, duration):
-    return now - duration
+SUMMARY_WINDOWS = (
+    ("past hour", timedelta(hours=1)),
+    ("past week", timedelta(days=7)),
+    ("past month", timedelta(days=30)),
+)
+
+MOISTURE_KEYWORDS = ("moisture", "humidity")
+WATER_KEYWORDS = ("water",)
+ELECTRICITY_KEYWORDS = ("ammeter", "current")
 
 
 def _format_number(value, digits=2):
@@ -90,8 +98,12 @@ class QueryService:
             max_reading_gap_minutes=config.max_reading_gap_minutes,
         )
 
-    def _local_and_peer_readings(self, start_time, end_time):
-        local_rows = self.local_source.fetch_readings(start_time, end_time)
+    def _local_and_peer_readings(self, start_time, end_time, sensor_keywords=None):
+        local_rows = self.local_source.fetch_readings(
+            start_time,
+            end_time,
+            sensor_keywords=sensor_keywords,
+        )
 
         if self.peer_source is None:
             return local_rows, False
@@ -134,6 +146,7 @@ class QueryService:
                 start_time,
                 peer_before_share_end,
                 device_ids=self.peer_device_ids,
+                sensor_keywords=sensor_keywords,
             )
 
         combined = local_rows_for_house_a + local_shared_rows_for_house_b
@@ -151,27 +164,31 @@ class QueryService:
 
         return combined, True
 
-    def _readings_for_window(self, now, duration):
-        end_time = now
-        start_time = _window_start(now, duration)
-        return self._local_and_peer_readings(start_time, end_time)
+    def _load_tree(self, now, longest_window, sensor_keywords):
+        """Fetch each source once for the longest window and index it by time.
+
+        Shorter windows (past hour, past week) are answered with range
+        searches on the tree instead of extra database round trips.
+        """
+        readings, complete = self._local_and_peer_readings(
+            now - longest_window,
+            now,
+            sensor_keywords,
+        )
+        return ReadingTree(readings), complete
 
     def moisture_query(self, now=None):
         now = now or datetime.now(timezone.utc)
-        windows = (
-            ("past hour", timedelta(hours=1)),
-            ("past week", timedelta(days=7)),
-            ("past month", timedelta(days=30)),
-        )
+        longest = max(duration for _label, duration in SUMMARY_WINDOWS)
+        tree, complete = self._load_tree(now, longest, MOISTURE_KEYWORDS)
         lines = ["Average refrigerator moisture (percent RH):"]
 
-        for label, duration in windows:
-            readings, complete = self._readings_for_window(now, duration)
+        for label, duration in SUMMARY_WINDOWS:
+            readings = tree.range(now - duration, now)
             moisture_values = [
                 reading.value
                 for reading in readings
-                if _contains(reading.sensor_name, "moisture")
-                or _contains(reading.sensor_name, "humidity")
+                if any(_contains(reading.sensor_name, word) for word in MOISTURE_KEYWORDS)
             ]
 
             if moisture_values:
@@ -189,18 +206,15 @@ class QueryService:
 
     def water_query(self, now=None):
         now = now or datetime.now(timezone.utc)
-        windows = (
-            ("past hour", timedelta(hours=1)),
-            ("past week", timedelta(days=7)),
-            ("past month", timedelta(days=30)),
-        )
+        longest = max(duration for _label, duration in SUMMARY_WINDOWS)
+        tree, complete = self._load_tree(now, longest, WATER_KEYWORDS)
         lines = [
             "Average dishwasher water consumption per configured cycle "
             f"({self.water_cycle_minutes:g} minutes, gallons):"
         ]
 
-        for label, duration in windows:
-            readings, complete = self._readings_for_window(now, duration)
+        for label, duration in SUMMARY_WINDOWS:
+            readings = tree.range(now - duration, now)
             water_values_lpm = [
                 reading.value
                 for reading in readings
@@ -257,12 +271,11 @@ class QueryService:
 
     def electricity_query(self, now=None):
         now = now or datetime.now(timezone.utc)
-        readings, complete = self._readings_for_window(now, timedelta(hours=24))
+        tree, complete = self._load_tree(now, timedelta(hours=24), ELECTRICITY_KEYWORDS)
         ammeter_readings = [
             reading
-            for reading in readings
-            if _contains(reading.sensor_name, "ammeter")
-            or _contains(reading.sensor_name, "current")
+            for reading in tree.range(now - timedelta(hours=24), now)
+            if any(_contains(reading.sensor_name, word) for word in ELECTRICITY_KEYWORDS)
         ]
         house_kwh = self._integrate_energy(
             ammeter_readings, self.voltage, self.max_reading_gap_hours

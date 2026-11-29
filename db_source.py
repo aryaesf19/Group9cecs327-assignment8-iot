@@ -168,13 +168,24 @@ class DataNizDatabase:
 
         return metadata
 
-    def fetch_readings(self, start_time, end_time, replicated=False, device_ids=None):
+    def fetch_readings(
+        self,
+        start_time,
+        end_time,
+        replicated=False,
+        device_ids=None,
+        sensor_keywords=None,
+    ):
         """Return readings in [start_time, end_time).
 
         When device_ids is given, only readings whose payload
         parent_asset_uid is in that set are returned. This is used when
         reading the teammate's original database, so only that house's own
         devices are pulled in.
+
+        When sensor_keywords is given (for example ("moisture",)), only
+        payloads mentioning one of those words are transferred. This keeps a
+        30-day query from downloading every unrelated sensor reading.
         """
         query = f"""
             SELECT payload, time
@@ -186,6 +197,10 @@ class DataNizDatabase:
         if device_ids:
             query += " AND payload->>'parent_asset_uid' = ANY(%s)"
             params.append(sorted(device_ids))
+
+        if sensor_keywords:
+            query += " AND payload::text ILIKE ANY(%s)"
+            params.append([f"%{keyword}%" for keyword in sensor_keywords])
 
         query += " ORDER BY time ASC"
 

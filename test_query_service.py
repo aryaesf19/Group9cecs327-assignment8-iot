@@ -8,7 +8,14 @@ class FakeSource:
     def __init__(self, readings):
         self.readings = readings
 
-    def fetch_readings(self, start_time, end_time, replicated=False, device_ids=None):
+    def fetch_readings(
+        self,
+        start_time,
+        end_time,
+        replicated=False,
+        device_ids=None,
+        sensor_keywords=None,
+    ):
         return [
             reading
             for reading in self.readings
