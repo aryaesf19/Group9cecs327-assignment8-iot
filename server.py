@@ -2,7 +2,7 @@ import socket
 
 from config import AppConfig
 from db_source import DatabaseSourceError
-from query_protocol import INVALID_QUERY_MESSAGE, get_query_id
+from query_protocol import INVALID_QUERY_MESSAGE, get_query_id, send_message
 from query_service import QueryService, QueryServiceError
 
 
@@ -86,7 +86,7 @@ def start_server():
                     print(f"Received: {message}")
 
                     response, should_close = handle_request(message)
-                    client_socket.sendall(response.encode("utf-8"))
+                    send_message(client_socket, response)
 
                     if should_close:
                         break
