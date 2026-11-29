@@ -9,6 +9,12 @@ class DatabaseSourceError(RuntimeError):
     pass
 
 
+# Where a reading was obtained, from the point of view of this server.
+SOURCE_LOCAL = "local"              # this house's own device, local database
+SOURCE_REPLICATED = "replicated"    # peer device, shared into the local database
+SOURCE_PEER_DATABASE = "peer database"  # peer device, read from the peer's database
+
+
 @dataclass(frozen=True)
 class Reading:
     timestamp: datetime
@@ -18,7 +24,7 @@ class Reading:
     device_name: str
     house_name: str
     database_name: str
-    replicated: bool = False
+    source: str = SOURCE_LOCAL
 
 
 PAYLOAD_METADATA_KEYS = {
@@ -168,13 +174,23 @@ class DataNizDatabase:
 
         return metadata
 
-    def fetch_readings(self, start_time, end_time, replicated=False, device_ids=None):
+    def fetch_readings(
+        self,
+        start_time,
+        end_time,
+        device_ids=None,
+        sensor_keywords=None,
+    ):
         """Return readings in [start_time, end_time).
 
         When device_ids is given, only readings whose payload
         parent_asset_uid is in that set are returned. This is used when
         reading the teammate's original database, so only that house's own
         devices are pulled in.
+
+        When sensor_keywords is given (for example ("moisture",)), only
+        payloads mentioning one of those words are transferred. This keeps a
+        30-day query from downloading every unrelated sensor reading.
         """
         query = f"""
             SELECT payload, time
@@ -186,6 +202,10 @@ class DataNizDatabase:
         if device_ids:
             query += " AND payload->>'parent_asset_uid' = ANY(%s)"
             params.append(sorted(device_ids))
+
+        if sensor_keywords:
+            query += " AND payload::text ILIKE ANY(%s)"
+            params.append([f"%{keyword}%" for keyword in sensor_keywords])
 
         query += " ORDER BY time ASC"
 
@@ -239,7 +259,6 @@ class DataNizDatabase:
                         device_name=device_name,
                         house_name=self.house_name,
                         database_name=self.database_name,
-                        replicated=replicated,
                     )
                 )
 

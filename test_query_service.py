@@ -1,6 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
-from db_source import Reading
+from db_source import (
+    SOURCE_PEER_DATABASE,
+    SOURCE_REPLICATED,
+    DatabaseSourceError,
+    Reading,
+)
 from query_service import QueryService
 
 
@@ -8,13 +13,38 @@ class FakeSource:
     def __init__(self, readings):
         self.readings = readings
 
-    def fetch_readings(self, start_time, end_time, replicated=False, device_ids=None):
+    def fetch_readings(
+        self,
+        start_time,
+        end_time,
+        device_ids=None,
+        sensor_keywords=None,
+    ):
         return [
             reading
             for reading in self.readings
             if start_time <= reading.timestamp < end_time
             and (not device_ids or reading.device_id in device_ids)
         ]
+
+
+class CountingSource(FakeSource):
+    """FakeSource that records how many times it was queried."""
+
+    def __init__(self, readings):
+        super().__init__(readings)
+        self.calls = 0
+
+    def fetch_readings(self, *args, **kwargs):
+        self.calls += 1
+        return super().fetch_readings(*args, **kwargs)
+
+
+class UnavailableSource:
+    """A peer database that cannot be reached."""
+
+    def fetch_readings(self, *args, **kwargs):
+        raise DatabaseSourceError("connection refused")
 
 
 def make_reading(timestamp, sensor_name, value, device_id="device-1", house="House A"):
@@ -27,6 +57,97 @@ def make_reading(timestamp, sensor_name, value, device_id="device-1", house="Hou
         house_name=house,
         database_name="fake",
     )
+
+
+def two_house_setup(now, sharing_start, peer_source=None):
+    """House A local data, plus House B data split at the sharing start time."""
+    local_rows = [
+        make_reading(now - timedelta(minutes=minutes), "moisture-sensor", 50, "a-fridge")
+        for minutes in range(0, 120, 3)
+    ]
+    # House B readings replicated into the local database. One arrives
+    # before the official sharing start and must be ignored.
+    local_rows += [
+        make_reading(now - timedelta(minutes=minutes), "fridge1-moisture", 70, "b-fridge")
+        for minutes in range(0, 40, 3)
+    ]
+    peer_rows = [
+        make_reading(now - timedelta(minutes=minutes), "fridge1-moisture", 70, "b-fridge")
+        for minutes in range(0, 120, 3)
+    ]
+    service = QueryService(
+        FakeSource(local_rows),
+        peer_source=peer_source or CountingSource(peer_rows),
+        sharing_start_time=sharing_start,
+        peer_device_ids={"b-fridge"},
+    )
+    return service
+
+
+def test_per_house_results_and_coverage():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    service = two_house_setup(now, sharing_start=now - timedelta(minutes=30))
+    result = service.moisture_query(now)
+
+    assert "House A: 50.00% RH" in result
+    assert "House B: 70.00% RH" in result
+    assert "All fridges: 60.00% RH" in result
+    assert "retrieved from House B's database" in result
+    assert "INCOMPLETE" not in result
+
+
+def test_no_double_counting_at_sharing_boundary():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    service = two_house_setup(now, sharing_start=now - timedelta(minutes=30))
+    readings, _coverage = service._local_and_peer_readings(now - timedelta(hours=1), now)
+    house_b_times = [r.timestamp for r in readings if r.house_name == "House B"]
+
+    # Every House B timestamp appears exactly once: replicated after the
+    # sharing start, from the peer database before it.
+    assert len(house_b_times) == len(set(house_b_times))
+    assert len(house_b_times) == 20
+
+
+def test_window_after_sharing_does_not_query_peer():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    peer = CountingSource([])
+    service = two_house_setup(now, sharing_start=now - timedelta(days=1), peer_source=peer)
+    service._local_and_peer_readings(now - timedelta(hours=1), now)
+
+    # The local replicated copy already covers this window.
+    assert peer.calls == 0
+
+
+def test_unavailable_peer_gives_partial_answer():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    service = two_house_setup(
+        now,
+        sharing_start=now - timedelta(minutes=30),
+        peer_source=UnavailableSource(),
+    )
+    result = service.moisture_query(now)
+
+    assert "INCOMPLETE" in result
+    assert "connection refused" in result
+    assert "House A: 50.00% RH" in result
+
+    # With part of House B missing, the house comparison must be withheld.
+    ammeter_rows = [
+        make_reading(now - timedelta(minutes=minutes), "ammeter", 2, "a-fridge")
+        for minutes in range(0, 120, 3)
+    ] + [
+        make_reading(now - timedelta(minutes=minutes), "fridge1-ammeter", 1, "b-fridge")
+        for minutes in range(0, 30, 3)
+    ]
+    electricity_service = QueryService(
+        FakeSource(ammeter_rows),
+        peer_source=UnavailableSource(),
+        sharing_start_time=now - timedelta(minutes=30),
+        peer_device_ids={"b-fridge"},
+    )
+    electricity = electricity_service.electricity_query(now)
+    assert "not reported" in electricity
+    assert "Higher usage: House" not in electricity
 
 
 def main():
@@ -87,6 +208,14 @@ def main():
     distributed_moisture = distributed.moisture_query(now)
     assert "60.00% RH" in distributed_moisture
 
+    # Each reading is tagged with where it came from.
+    combined, _complete = distributed._local_and_peer_readings(
+        now - timedelta(hours=1), now
+    )
+    sources = {(reading.device_id, reading.source) for reading in combined}
+    assert ("peer-device", SOURCE_REPLICATED) in sources
+    assert ("peer-device", SOURCE_PEER_DATABASE) in sources
+
     # Two readings 2 hours apart: the gap means the sensor was off, so it must
     # not be counted as 2 hours of electricity use. The 3-minute pair counts.
     gap_readings = [
@@ -97,6 +226,11 @@ def main():
     house_kwh = QueryService._integrate_energy(gap_readings, 120, max_gap_hours=10 / 60)
     # Only the 3-minute interval counts: 10 A x 120 V x 0.05 h = 0.06 kWh.
     assert abs(house_kwh["House A"] - 0.06) < 1e-9
+
+    test_per_house_results_and_coverage()
+    test_no_double_counting_at_sharing_boundary()
+    test_window_after_sharing_does_not_query_peer()
+    test_unavailable_peer_gives_partial_answer()
 
     print("Query-service tests passed.")
 

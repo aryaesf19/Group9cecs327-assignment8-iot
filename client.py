@@ -5,7 +5,11 @@ from query_protocol import (
     INVALID_QUERY_MESSAGE,
     SUPPORTED_QUERIES,
     get_query_id,
+    receive_message,
 )
+
+
+RESPONSE_TIMEOUT_SECONDS = 120
 
 
 def get_server_ip():
@@ -38,34 +42,15 @@ def get_port():
             print("The port must be a number.")
 
 
-def receive_response(client_socket):
-    """Receive one server response.
-
-    Assignment 8 responses are short text results. The loop allows responses
-    larger than the original 1,024-byte Assignment 6 buffer.
-    """
-    chunks = []
-
-    while True:
-        chunk = client_socket.recv(4096)
-
-        if not chunk:
-            break
-
-        chunks.append(chunk)
-
-        if len(chunk) < 4096:
-            break
-
-    return b"".join(chunks).decode("utf-8")
-
-
 def start_client():
     server_ip = get_server_ip()
     port = get_port()
 
     try:
         with socket.create_connection((server_ip, port), timeout=10) as client_socket:
+            # Connecting should be quick, but a distributed query can read two
+            # cloud databases, so allow more time for each response.
+            client_socket.settimeout(RESPONSE_TIMEOUT_SECONDS)
             print("Connected to the server.")
             print("Enter one of the supported Assignment 8 queries:")
             for query in SUPPORTED_QUERIES.values():
@@ -81,8 +66,8 @@ def start_client():
 
                 if message.casefold() == "quit":
                     client_socket.sendall(b"quit")
-                    response = receive_response(client_socket)
-                    print("Server response:", response)
+                    response = receive_message(client_socket)
+                    print("Server response:", response or "Goodbye.")
                     break
 
                 if get_query_id(message) is None:
@@ -90,9 +75,9 @@ def start_client():
                     continue
 
                 client_socket.sendall(message.encode("utf-8"))
-                response = receive_response(client_socket)
+                response = receive_message(client_socket)
 
-                if not response:
+                if response is None:
                     print("The server disconnected.")
                     break
 
@@ -102,7 +87,10 @@ def start_client():
         print("The server refused the connection.")
 
     except socket.timeout:
-        print("The connection timed out.")
+        print(
+            "The server did not respond in time. Check that the server is "
+            "running and that its databases are reachable."
+        )
 
     except OSError as error:
         print("Network error:", error)
