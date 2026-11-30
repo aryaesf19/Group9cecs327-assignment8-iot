@@ -40,6 +40,30 @@ class CountingSource(FakeSource):
         return super().fetch_readings(*args, **kwargs)
 
 
+class PeerWithMetadata(FakeSource):
+    """Peer database that also exposes DataNiz metadata."""
+
+    def fetch_metadata(self):
+        return [
+            {
+                "assetUid": "b-fridge",
+                "customAttributes": {
+                    "name": "fridge1",
+                    "type": "DEVICE",
+                    "children": [
+                        {
+                            "customAttributes": {
+                                "name": "fridge1-moisture",
+                                "type": "SENSOR",
+                                "unit": "%",
+                            }
+                        }
+                    ],
+                },
+            }
+        ]
+
+
 class UnavailableSource:
     """A peer database that cannot be reached."""
 
@@ -47,7 +71,9 @@ class UnavailableSource:
         raise DatabaseSourceError("connection refused")
 
 
-def make_reading(timestamp, sensor_name, value, device_id="device-1", house="House A"):
+def make_reading(
+    timestamp, sensor_name, value, device_id="device-1", house="House A", unit=""
+):
     return Reading(
         timestamp=timestamp,
         sensor_name=sensor_name,
@@ -56,6 +82,7 @@ def make_reading(timestamp, sensor_name, value, device_id="device-1", house="Hou
         device_name=device_id,
         house_name=house,
         database_name="fake",
+        unit=unit,
     )
 
 
@@ -182,6 +209,48 @@ def test_negative_current_uses_magnitude():
     assert "fridge-b: 0.06 kWh" in result
 
 
+def test_metadata_units_are_converted_before_comparing_houses():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    # House A reports flow in L/min; a dishwasher reporting gal/min must be
+    # converted before averaging. 1 gal/min = 3.785 L/min.
+    rows = [
+        make_reading(now - timedelta(minutes=3), "water-consumption", 3.785411784,
+                     "dish-a", unit="L/min"),
+        make_reading(now - timedelta(minutes=3), "dishwasher-water-flow", 1.0,
+                     "dish-b", unit="gal/min"),
+    ]
+    result = QueryService(FakeSource(rows)).water_query(now)
+
+    # Both are 1 gal/min, so 60 gal per 60-minute cycle, after conversion.
+    assert "All dishwashers: 60.00 gal" in result
+    assert "L/min" in result and "gal/min" in result
+
+    # Current reported in mA is converted to amps: 10,000 mA = 10 A.
+    current_rows = [
+        make_reading(now - timedelta(minutes=minutes), "ammeter", 10_000, "fridge-a",
+                     unit="mA")
+        for minutes in (6, 3)
+    ]
+    electricity = QueryService(FakeSource(current_rows)).electricity_query(now)
+    assert "fridge-a: 0.06 kWh" in electricity
+
+
+def test_replicated_rows_use_peer_metadata_names():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    service = two_house_setup(
+        now,
+        sharing_start=now - timedelta(days=1),
+        peer_source=PeerWithMetadata([]),
+    )
+    result = service.moisture_query(now)
+
+    # The replicated House B rows are in the local database, but their name
+    # comes from House B's own metadata.
+    assert "House B: 70.00% RH" in result
+    assert "fridge1" in result
+    assert "b-fridge" not in result.split("- past week")[0]
+
+
 def main():
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     readings = [
@@ -266,6 +335,8 @@ def main():
 
     test_electricity_breakdown_per_device()
     test_negative_current_uses_magnitude()
+    test_metadata_units_are_converted_before_comparing_houses()
+    test_replicated_rows_use_peer_metadata_names()
 
     print("Query-service tests passed.")
 

@@ -109,8 +109,10 @@ camel-case forms. The registry associates each ID with a device name and type;
 house and database ownership come from the database source. The registry uses
 a Python dictionary for constant-time average ID lookups. If the metadata
 does not expose a type, the registry infers common types from names such as
-`fridge`, `dishwasher`, and `ammeter`. Query responses list the contributing
-device names.
+`fridge`, `dishwasher`, and `ammeter`. If the metadata table has no matching
+device row, the reader can also infer common appliance names from the DataNiz
+`topic` and `board_name` fields in the reading payload. Query responses list
+the contributing device names.
 
 - Moisture/humidity readings are averaged and displayed as percent relative
   humidity (`% RH`).

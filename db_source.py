@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 
-from device_registry import build_device_registry, find_device
+from device_registry import build_device_registry, find_device, infer_device_name
 
 
 class DatabaseSourceError(RuntimeError):
@@ -28,6 +28,9 @@ class Reading:
     database_name: str
     source: str = SOURCE_LOCAL
     device_type: str = "unknown"
+    # Unit from DataNiz sensor metadata (for example "L/min" or "A"); empty
+    # when the metadata does not list this sensor.
+    unit: str = ""
 
 
 PAYLOAD_METADATA_KEYS = {
@@ -221,6 +224,9 @@ class DataNizDatabase:
                 house_name=self.house_name,
                 database_name=self.database_name,
             )
+            device_name = device.device_name
+            if device_name in ("", device_id, device.device_id):
+                device_name = infer_device_name(payload) or device_name
 
             for key, raw_value in payload.items():
                 if str(key).casefold() in {
@@ -239,10 +245,11 @@ class DataNizDatabase:
                         sensor_name=str(key),
                         value=numeric_value,
                         device_id=device_id,
-                        device_name=device.device_name,
+                        device_name=device_name,
                         house_name=self.house_name,
                         database_name=self.database_name,
                         device_type=device.device_type,
+                        unit=device.sensor_units.get(str(key), ""),
                     )
                 )
 

@@ -16,6 +16,48 @@ def _non_negative(name, value):
     return value
 
 
+# Unit spellings accepted from DataNiz metadata, mapped to a multiplier that
+# converts the reading into the unit the calculations use.
+_FLOW_TO_LITERS_PER_MINUTE = {
+    "l/min": 1.0,
+    "lpm": 1.0,
+    "liters/min": 1.0,
+    "ml/min": 0.001,
+    "gal/min": LITERS_PER_US_GALLON,
+    "gpm": LITERS_PER_US_GALLON,
+}
+_CURRENT_TO_AMPS = {
+    "a": 1.0,
+    "amp": 1.0,
+    "amps": 1.0,
+    "ma": 0.001,
+}
+
+
+def _normalize_unit(unit):
+    return str(unit or "").strip().casefold().replace(" ", "")
+
+
+def flow_to_liters_per_minute(value, unit):
+    """Convert a flow reading to L/min using its metadata unit.
+
+    An empty unit is treated as L/min, the unit DataNiz uses for its flow
+    sensors. Unrecognized units raise ValueError instead of guessing.
+    """
+    normalized = _normalize_unit(unit) or "l/min"
+    if normalized not in _FLOW_TO_LITERS_PER_MINUTE:
+        raise ValueError(f"Unsupported water flow unit: {unit}")
+    return float(value) * _FLOW_TO_LITERS_PER_MINUTE[normalized]
+
+
+def current_to_amps(value, unit):
+    """Convert a current reading to amperes using its metadata unit."""
+    normalized = _normalize_unit(unit) or "a"
+    if normalized not in _CURRENT_TO_AMPS:
+        raise ValueError(f"Unsupported current unit: {unit}")
+    return float(value) * _CURRENT_TO_AMPS[normalized]
+
+
 def liters_to_gallons(liters):
     """Convert liters to U.S. gallons."""
     return _non_negative("liters", liters) / LITERS_PER_US_GALLON
