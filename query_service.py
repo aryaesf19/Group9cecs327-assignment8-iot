@@ -409,8 +409,11 @@ class QueryService:
                     continue
 
                 # Trapezoidal integration: average current over the interval
-                # multiplied by voltage and elapsed time.
-                average_amps = (first.value + second.value) / 2
+                # multiplied by voltage and elapsed time. Some sensors are
+                # configured with a -20 A to 20 A range; the sign only gives
+                # the direction of AC current flow, so the magnitude is used
+                # for energy.
+                average_amps = (abs(first.value) + abs(second.value)) / 2
                 device_kwh[key] += amps_to_kwh(average_amps, voltage, hours)
 
         return device_kwh

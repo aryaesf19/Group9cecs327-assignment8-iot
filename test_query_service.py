@@ -171,6 +171,17 @@ def test_electricity_breakdown_per_device():
     assert "dish-a: 0.03 kWh" in result
 
 
+def test_negative_current_uses_magnitude():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    rows = [
+        make_reading(now - timedelta(minutes=6), "fridge1-ammeter", -10, "fridge-b"),
+        make_reading(now - timedelta(minutes=3), "fridge1-ammeter", 10, "fridge-b"),
+    ]
+    # Must not crash on a negative reading, and must not cancel out to 0.
+    result = QueryService(FakeSource(rows)).electricity_query(now)
+    assert "fridge-b: 0.06 kWh" in result
+
+
 def main():
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     readings = [
@@ -254,6 +265,7 @@ def main():
     test_unavailable_peer_gives_partial_answer()
 
     test_electricity_breakdown_per_device()
+    test_negative_current_uses_magnitude()
 
     print("Query-service tests passed.")
 
