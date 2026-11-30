@@ -19,8 +19,10 @@ handling DataNiz's forward-only sharing behavior.
   calculations, and formatted results.
 - `units.py`: liter/gallon conversion, water-per-cycle estimate, current-to-kWh
   calculation, and Pacific-time formatting.
-- `test_query_service.py`, `test_units.py`, `test_device_registry.py`: focused
-  checks for query behavior, conversions, and metadata lookup.
+- `test_query_service.py`, `test_units.py`, `test_device_registry.py`,
+  `test_reading_tree.py`, `test_db_source.py`, `test_query_protocol.py`: checks
+  for query behavior, conversions, time-indexing, metadata-to-reading
+  conversion, and client/server messaging.
 
 ## Setup
 
@@ -70,12 +72,13 @@ Start the client in another terminal:
 python client.py
 ```
 
-The lightweight checks can be run with:
+Run the full test suite from the project directory with:
 
 ```bash
-python test_query_service.py
-python -m unittest test_units test_device_registry
+python -m unittest discover -v
 ```
+
+The query-service script can also be run directly with `python test_query_service.py`.
 
 The client accepts only the three query strings defined in `query_protocol.py`.
 It rejects any other input with a friendly message and displays the response
