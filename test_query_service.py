@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import unittest
 
 from db_source import (
     SOURCE_PEER_DATABASE,
@@ -249,6 +250,34 @@ def test_replicated_rows_use_peer_metadata_names():
     assert "House B: 70.00% RH" in result
     assert "fridge1" in result
     assert "b-fridge" not in result.split("- past week")[0]
+
+
+class QueryServiceTests(unittest.TestCase):
+    """Expose every query-service regression check to unittest discovery."""
+
+    def test_per_house_results_and_coverage(self):
+        test_per_house_results_and_coverage()
+
+    def test_no_double_counting_at_sharing_boundary(self):
+        test_no_double_counting_at_sharing_boundary()
+
+    def test_window_after_sharing_does_not_query_peer(self):
+        test_window_after_sharing_does_not_query_peer()
+
+    def test_unavailable_peer_gives_partial_answer(self):
+        test_unavailable_peer_gives_partial_answer()
+
+    def test_electricity_breakdown_per_device(self):
+        test_electricity_breakdown_per_device()
+
+    def test_negative_current_uses_magnitude(self):
+        test_negative_current_uses_magnitude()
+
+    def test_metadata_units_are_converted_before_comparing_houses(self):
+        test_metadata_units_are_converted_before_comparing_houses()
+
+    def test_replicated_rows_use_peer_metadata_names(self):
+        test_replicated_rows_use_peer_metadata_names()
 
 
 def main():
