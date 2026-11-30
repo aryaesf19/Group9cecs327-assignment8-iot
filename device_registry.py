@@ -13,10 +13,14 @@ ID_FIELDS = (
     "id",
 )
 NAME_FIELDS = ("device_name", "asset_name", "name", "device")
-TYPE_FIELDS = ("device_type", "sensor_type", "type", "model")
+TYPE_FIELDS = ("device_type", "asset_type", "sensor_type", "type", "model")
 PAYLOAD_NAME_PATTERN = re.compile(
     r"(?i)(?<![a-z0-9])(dishwasher|refrigerator|fridge)(?:[-_ ]?(\d+))?(?![a-z0-9])"
 )
+
+# DataNiz stores the device's own name, and its boards and sensors, inside the
+# customAttributes JSON column rather than in a top-level name column.
+ATTRIBUTE_FIELDS = ("customAttributes", "custom_attributes")
 
 
 def _normalized(row):
@@ -78,6 +82,15 @@ class Device:
     database_name: str
 
 
+def _custom_attributes(row):
+    values = _normalized(row)
+    for field_name in ATTRIBUTE_FIELDS:
+        value = values.get(field_name.replace("_", "").casefold())
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
 def build_device_registry(metadata_rows, house_name, database_name=""):
     """Return an index for every ID alias found in DataNiz metadata.
 
@@ -102,8 +115,17 @@ def build_device_registry(metadata_rows, house_name, database_name=""):
         if not ids:
             continue
 
-        name = _first_value(row, NAME_FIELDS) or ids[0]
-        device_type = _first_value(row, TYPE_FIELDS) or _infer_type(name)
+        attributes = _custom_attributes(row)
+        name = (
+            _first_value(row, NAME_FIELDS)
+            or str(attributes.get("name") or "").strip()
+            or ids[0]
+        )
+        # Prefer the type implied by the device name: a DataNiz asset type
+        # can be mistyped (for example a dishwasher saved as "Refrigerator").
+        device_type = _infer_type(name)
+        if device_type == "unknown":
+            device_type = _first_value(row, TYPE_FIELDS) or "unknown"
         device = Device(
             device_id=ids[0],
             device_name=name,

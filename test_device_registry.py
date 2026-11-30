@@ -38,6 +38,30 @@ class DeviceRegistryTests(unittest.TestCase):
             {},
         )
 
+    def test_reads_name_from_dataniz_custom_attributes(self):
+        # Shape of a real DataNiz sensor_data_metadata row.
+        registry = build_device_registry(
+            [
+                {
+                    "id": 2,
+                    "assetUid": "zxj-je9-nki-ay2",
+                    "parentAssetUid": "",
+                    "assetType": "Refrigerator",
+                    "customAttributes": {
+                        "name": "smart-dishwasher-1",
+                        "type": "DEVICE",
+                        "children": [],
+                    },
+                }
+            ],
+            house_name="House A",
+        )
+
+        device = registry["zxj-je9-nki-ay2"]
+        self.assertEqual(device.device_name, "smart-dishwasher-1")
+        # The name wins over a mistyped asset type.
+        self.assertEqual(device.device_type, "dishwasher")
+
     def test_unknown_device_gets_a_safe_fallback(self):
         device = find_device({}, "unknown-id", house_name="House A")
         self.assertEqual(device.device_name, "unknown-id")
