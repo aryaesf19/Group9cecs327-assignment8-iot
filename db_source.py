@@ -28,6 +28,9 @@ class Reading:
     database_name: str
     source: str = SOURCE_LOCAL
     device_type: str = "unknown"
+    # Unit from DataNiz sensor metadata (for example "L/min" or "A"); empty
+    # when the metadata does not list this sensor.
+    unit: str = ""
 
 
 PAYLOAD_METADATA_KEYS = {
@@ -246,6 +249,7 @@ class DataNizDatabase:
                         house_name=self.house_name,
                         database_name=self.database_name,
                         device_type=device.device_type,
+                        unit=device.sensor_units.get(str(key), ""),
                     )
                 )
 

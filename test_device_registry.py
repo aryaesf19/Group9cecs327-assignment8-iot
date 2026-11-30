@@ -62,6 +62,41 @@ class DeviceRegistryTests(unittest.TestCase):
         # The name wins over a mistyped asset type.
         self.assertEqual(device.device_type, "dishwasher")
 
+    def test_collects_sensor_units_from_boards(self):
+        registry = build_device_registry(
+            [
+                {
+                    "assetUid": "0zz-h6c-x3c-02f",
+                    "customAttributes": {
+                        "name": "smart-refrigerator-1",
+                        "type": "DEVICE",
+                        "children": [
+                            {
+                                "assetUid": "board-1",
+                                "customAttributes": {
+                                    "name": "refrigerator-wifi-board",
+                                    "type": "BOARD",
+                                    "children": [
+                                        {
+                                            "assetUid": "sensor-1",
+                                            "customAttributes": {
+                                                "name": "ammeter",
+                                                "type": "SENSOR",
+                                                "unit": "A",
+                                            },
+                                        }
+                                    ],
+                                },
+                            }
+                        ],
+                    },
+                }
+            ],
+            house_name="House A",
+        )
+
+        self.assertEqual(registry["0zz-h6c-x3c-02f"].sensor_units, {"ammeter": "A"})
+
     def test_unknown_device_gets_a_safe_fallback(self):
         device = find_device({}, "unknown-id", house_name="House A")
         self.assertEqual(device.device_name, "unknown-id")

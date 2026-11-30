@@ -1,6 +1,6 @@
 """Normalize DataNiz metadata into a device-ID lookup registry."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 
 
@@ -80,6 +80,30 @@ class Device:
     device_type: str
     house_name: str
     database_name: str
+    # Sensor name -> unit of measurement, read from DataNiz metadata.
+    sensor_units: dict = field(default_factory=dict, compare=False)
+
+
+def _sensor_units(attributes):
+    """Walk device -> boards -> sensors and collect each sensor's unit."""
+    units = {}
+    stack = [attributes]
+
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+
+        details = node.get("customAttributes", node)
+        if not isinstance(details, dict):
+            continue
+
+        if str(details.get("type", "")).upper() == "SENSOR" and details.get("name"):
+            units[str(details["name"])] = str(details.get("unit") or "")
+
+        stack.extend(details.get("children") or [])
+
+    return units
 
 
 def _custom_attributes(row):
@@ -132,6 +156,7 @@ def build_device_registry(metadata_rows, house_name, database_name=""):
             device_type=device_type,
             house_name=house_name,
             database_name=database_name,
+            sensor_units=_sensor_units(attributes),
         )
         for device_id in ids:
             registry[device_id] = device

@@ -13,7 +13,14 @@ from db_source import (
     DataNizDatabase,
 )
 from reading_tree import ReadingTree
-from units import PACIFIC, amps_to_kwh, format_pacific_timestamp, water_per_cycle_gallons
+from units import (
+    PACIFIC,
+    amps_to_kwh,
+    current_to_amps,
+    flow_to_liters_per_minute,
+    format_pacific_timestamp,
+    water_per_cycle_gallons,
+)
 
 
 class QueryServiceError(RuntimeError):
@@ -51,6 +58,18 @@ def _device_names(readings):
     """Device names from DataNiz metadata (falling back to device IDs)."""
     names = {reading.device_name or reading.device_id for reading in readings}
     return ", ".join(sorted(names, key=str.casefold)) or "unknown device"
+
+
+def _units_used(readings, house_names):
+    """Describe the metadata unit each house's sensors reported in."""
+    parts = []
+    for house_name in house_names:
+        units = sorted(
+            {reading.unit or "unlisted" for reading in readings if reading.house_name == house_name}
+        )
+        if units:
+            parts.append(f"{house_name} {', '.join(units)}")
+    return "; ".join(parts) or "none"
 
 
 def _source_counts(readings):
@@ -346,9 +365,14 @@ class QueryService:
         now = now or datetime.now(timezone.utc)
         longest = max(duration for _label, duration in SUMMARY_WINDOWS)
         tree, coverage = self._load_tree(now, longest, WATER_KEYWORDS)
+        water_readings = [
+            reading for reading in tree if _contains(reading.sensor_name, "water")
+        ]
         lines = [
             "Average dishwasher water consumption per cycle "
-            f"(gallons; cycle = {self.water_cycle_minutes:g} minutes):"
+            f"(gallons; cycle = {self.water_cycle_minutes:g} minutes):",
+            "Sensor units from DataNiz metadata: "
+            f"{_units_used(water_readings, self._house_names())}",
         ]
 
         for label, duration in SUMMARY_WINDOWS:
@@ -363,7 +387,12 @@ class QueryService:
 
             for house_name in self._house_names():
                 house_readings = by_house.get(house_name, [])
-                values = [reading.value for reading in house_readings]
+                # Each house's flow sensor may report in a different unit;
+                # normalize to L/min using the unit from DataNiz metadata.
+                values = [
+                    flow_to_liters_per_minute(reading.value, reading.unit)
+                    for reading in house_readings
+                ]
                 if values:
                     lines.append(
                         f"    {house_name}: "
@@ -374,7 +403,10 @@ class QueryService:
                     lines.append(f"    {house_name}: no readings")
 
             if readings:
-                all_values = [reading.value for reading in readings]
+                all_values = [
+                    flow_to_liters_per_minute(reading.value, reading.unit)
+                    for reading in readings
+                ]
                 lines.append(
                     "    All dishwashers: "
                     f"{_format_number(self._gallons_per_cycle(all_values))} gal"
@@ -413,7 +445,9 @@ class QueryService:
                 # configured with a -20 A to 20 A range; the sign only gives
                 # the direction of AC current flow, so the magnitude is used
                 # for energy.
-                average_amps = (abs(first.value) + abs(second.value)) / 2
+                first_amps = abs(current_to_amps(first.value, first.unit))
+                second_amps = abs(current_to_amps(second.value, second.unit))
+                average_amps = (first_amps + second_amps) / 2
                 device_kwh[key] += amps_to_kwh(average_amps, voltage, hours)
 
         return device_kwh
@@ -500,6 +534,10 @@ class QueryService:
                 "configuration are available."
             )
 
+        lines.append(
+            "- Sensor units from DataNiz metadata: "
+            f"{_units_used(ammeter_readings, self._house_names())}"
+        )
         lines.append(f"- Sources: {_format_sources(ammeter_readings)}")
         lines.append(
             f"- Coverage: {coverage.describe(window_start, self.peer_house_name)}"
