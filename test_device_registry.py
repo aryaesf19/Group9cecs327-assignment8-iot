@@ -1,6 +1,6 @@
 import unittest
 
-from device_registry import build_device_registry, find_device
+from device_registry import build_device_registry, find_device, infer_device_name
 
 
 class DeviceRegistryTests(unittest.TestCase):
@@ -43,6 +43,26 @@ class DeviceRegistryTests(unittest.TestCase):
         self.assertEqual(device.device_name, "unknown-id")
         self.assertEqual(device.device_type, "unknown")
         self.assertEqual(device.house_name, "House A")
+
+    def test_infers_name_from_data_niz_board_name(self):
+        self.assertEqual(
+            infer_device_name({"board_name": "refrigerator2-moisture-board"}),
+            "refrigerator2",
+        )
+
+    def test_infers_name_from_data_niz_topic(self):
+        self.assertEqual(
+            infer_device_name({"topic": "student@example.com/fridge2/ammeter"}),
+            "fridge2",
+        )
+
+    def test_explicit_payload_name_takes_precedence(self):
+        self.assertEqual(
+            infer_device_name(
+                {"device_name": "kitchen fridge", "board_name": "fridge2-board"}
+            ),
+            "kitchen fridge",
+        )
 
 
 if __name__ == "__main__":

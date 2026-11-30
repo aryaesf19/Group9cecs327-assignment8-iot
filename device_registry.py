@@ -1,6 +1,7 @@
 """Normalize DataNiz metadata into a device-ID lookup registry."""
 
 from dataclasses import dataclass
+import re
 
 
 ID_FIELDS = (
@@ -13,6 +14,9 @@ ID_FIELDS = (
 )
 NAME_FIELDS = ("device_name", "asset_name", "name", "device")
 TYPE_FIELDS = ("device_type", "sensor_type", "type", "model")
+PAYLOAD_NAME_PATTERN = re.compile(
+    r"(?i)(?<![a-z0-9])(dishwasher|refrigerator|fridge)(?:[-_ ]?(\d+))?(?![a-z0-9])"
+)
 
 
 def _normalized(row):
@@ -37,6 +41,32 @@ def _infer_type(name):
     if "ammeter" in normalized_name or "current" in normalized_name:
         return "ammeter"
     return "unknown"
+
+
+def infer_device_name(payload):
+    """Infer common appliance names from DataNiz topic/board metadata.
+
+    A reading's ``parent_asset_uid`` is an ID, not a display name. Some
+    DataNiz metadata tables do not contain a matching device row, while the
+    reading payload still includes names such as ``fridge2/ammeter`` in its
+    topic or ``refrigerator2-moisture-board`` in its board_name.
+    """
+    if not isinstance(payload, dict):
+        return ""
+
+    explicit_name = _first_value(payload, ("device_name", "device", "name"))
+    if explicit_name:
+        return explicit_name
+
+    candidates = [payload.get("topic", ""), payload.get("board_name", "")]
+    candidates.extend(str(key) for key in payload)
+
+    for candidate in candidates:
+        match = PAYLOAD_NAME_PATTERN.search(str(candidate))
+        if match:
+            return match.group(1).casefold() + (match.group(2) or "")
+
+    return ""
 
 
 @dataclass(frozen=True)
