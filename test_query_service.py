@@ -40,6 +40,30 @@ class CountingSource(FakeSource):
         return super().fetch_readings(*args, **kwargs)
 
 
+class PeerWithMetadata(FakeSource):
+    """Peer database that also exposes DataNiz metadata."""
+
+    def fetch_metadata(self):
+        return [
+            {
+                "assetUid": "b-fridge",
+                "customAttributes": {
+                    "name": "fridge1",
+                    "type": "DEVICE",
+                    "children": [
+                        {
+                            "customAttributes": {
+                                "name": "fridge1-moisture",
+                                "type": "SENSOR",
+                                "unit": "%",
+                            }
+                        }
+                    ],
+                },
+            }
+        ]
+
+
 class UnavailableSource:
     """A peer database that cannot be reached."""
 
@@ -211,6 +235,22 @@ def test_metadata_units_are_converted_before_comparing_houses():
     assert "fridge-a: 0.06 kWh" in electricity
 
 
+def test_replicated_rows_use_peer_metadata_names():
+    now = datetime(2026, 11, 29, 5, 40, tzinfo=timezone.utc)
+    service = two_house_setup(
+        now,
+        sharing_start=now - timedelta(days=1),
+        peer_source=PeerWithMetadata([]),
+    )
+    result = service.moisture_query(now)
+
+    # The replicated House B rows are in the local database, but their name
+    # comes from House B's own metadata.
+    assert "House B: 70.00% RH" in result
+    assert "fridge1" in result
+    assert "b-fridge" not in result.split("- past week")[0]
+
+
 def main():
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     readings = [
@@ -296,6 +336,7 @@ def main():
     test_electricity_breakdown_per_device()
     test_negative_current_uses_magnitude()
     test_metadata_units_are_converted_before_comparing_houses()
+    test_replicated_rows_use_peer_metadata_names()
 
     print("Query-service tests passed.")
 

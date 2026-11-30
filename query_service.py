@@ -12,6 +12,7 @@ from db_source import (
     DatabaseSourceError,
     DataNizDatabase,
 )
+from device_registry import build_device_registry
 from reading_tree import ReadingTree
 from units import (
     PACIFIC,
@@ -220,6 +221,8 @@ class QueryService:
         local_rows_for_house_a = []
         local_shared_rows_for_house_b = []
 
+        peer_registry = self._peer_registry()
+
         for reading in local_rows:
             if reading.device_id in self.peer_device_ids:
                 # Shared rows from before the sharing start time are ignored;
@@ -227,10 +230,13 @@ class QueryService:
                 # nothing is counted twice.
                 if reading.timestamp >= self.sharing_start_time:
                     local_shared_rows_for_house_b.append(
-                        replace(
-                            reading,
-                            house_name=self.peer_house_name,
-                            source=SOURCE_REPLICATED,
+                        self._label_with_peer_metadata(
+                            replace(
+                                reading,
+                                house_name=self.peer_house_name,
+                                source=SOURCE_REPLICATED,
+                            ),
+                            peer_registry,
                         )
                     )
             else:
@@ -279,6 +285,39 @@ class QueryService:
             peer_error=peer_error,
         )
         return combined, coverage
+
+    def _peer_registry(self):
+        """Device names and units for the peer house, from the peer's metadata.
+
+        Replicated readings sit in the local database, but the peer house's
+        device metadata lives only in the peer database. If it cannot be
+        read, replicated readings keep their device IDs.
+        """
+        fetch_metadata = getattr(self.peer_source, "fetch_metadata", None)
+        if fetch_metadata is None:
+            return {}
+
+        try:
+            return build_device_registry(
+                fetch_metadata(),
+                house_name=self.peer_house_name,
+                database_name="peer database",
+            )
+        except DatabaseSourceError:
+            return {}
+
+    @staticmethod
+    def _label_with_peer_metadata(reading, peer_registry):
+        device = peer_registry.get(reading.device_id)
+        if device is None:
+            return reading
+
+        return replace(
+            reading,
+            device_name=device.device_name,
+            device_type=device.device_type,
+            unit=device.sensor_units.get(reading.sensor_name, reading.unit),
+        )
 
     def _load_tree(self, now, longest_window, sensor_keywords):
         """Fetch each source once for the longest window and index it by time.
