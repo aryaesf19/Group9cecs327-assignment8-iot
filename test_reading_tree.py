@@ -3,6 +3,7 @@
 import math
 import random
 from datetime import datetime, timedelta, timezone
+import unittest
 
 from reading_tree import ReadingTree
 
@@ -44,6 +45,22 @@ def test_range_end_is_exclusive_and_iteration_is_ordered():
     assert tree.range(2, 4) == [2, 3]
     assert tree.range(10, 20) == []
     assert list(tree) == [1, 2, 3, 4, 5]
+
+
+class ReadingTreeTests(unittest.TestCase):
+    """Expose the existing tree checks to unittest discovery."""
+
+    def test_sorted_inserts_stay_balanced(self):
+        test_sorted_inserts_stay_balanced()
+
+    def test_range_matches_brute_force(self):
+        test_range_matches_brute_force()
+
+    def test_duplicate_timestamps_are_all_kept(self):
+        test_duplicate_timestamps_are_all_kept()
+
+    def test_range_end_is_exclusive_and_iteration_is_ordered(self):
+        test_range_end_is_exclusive_and_iteration_is_ordered()
 
 
 def main():
