@@ -8,8 +8,9 @@ handling DataNiz's forward-only sharing behavior.
 
 ## Files
 
-- `client.py`, `server.py`, `query_protocol.py`: TCP client, server, and the
-  exact supported-query whitelist.
+- `client.py`, `server.py`, `query_protocol.py`: TCP client, server, the
+  exact supported-query whitelist, and length-prefixed messages (a 4-byte size
+  header) so long answers are never cut off.
 - `config.py`: environment configuration and validation of table names.
 - `db_source.py`: PostgreSQL reads, timestamp normalization, and conversion of
   DataNiz records into `Reading` objects.
@@ -17,7 +18,8 @@ handling DataNiz's forward-only sharing behavior.
   type, owning house, and source database.
 - `query_service.py`: distributed retrieval, completeness handling, query
   calculations, and formatted results.
-- `units.py`: liter/gallon conversion, water-per-cycle estimate, current-to-kWh
+- `reading_tree.py`: AVL tree keyed by timestamp, used for time-range searches.
+- `units.py`: flow and current unit normalization, liter/gallon conversion, water-per-cycle estimate, current-to-kWh
   calculation, and Pacific-time formatting.
 - `test_query_service.py`, `test_units.py`, `test_device_registry.py`,
   `test_reading_tree.py`, `test_db_source.py`, `test_query_protocol.py`: checks
@@ -57,6 +59,39 @@ WATER_CYCLE_MINUTES=60
 `PEER_DEVICE_IDS` must contain the teammate's device IDs as they appear in
 DataNiz reading payloads, usually `parent_asset_uid`. `SHARING_START_TIME` is
 the actual time sharing was enabled, not the time the database was configured.
+Each house has its own start time (the time the teammate's data began arriving
+in that house's database), so the two `.env` files can differ.
+`MAX_READING_GAP_MINUTES` (default 10) sets the longest gap between two current
+readings that still counts as energy use.
+
+### DataNiz sharing setup
+
+DataNiz did not offer a working share button, so each house subscribes to the
+other house's devices directly:
+
+1. The device owner gives the teammate their MQTT broker details, account, and
+   device topics.
+2. The teammate adds a **Custom MQTT Broker** in DataNiz with those details.
+3. The teammate creates a **connection** for each topic that writes into their
+   own database.
+4. Record the time the first replicated reading arrived (for example,
+   `SELECT MIN(time) ...` on the replicated rows) and use it as
+   `SHARING_START_TIME`.
+
+### Read-only access to the peer database
+
+Pre-sharing history is read from the teammate's database with a read-only role,
+so the query server cannot change the teammate's data. The database owner runs:
+
+```sql
+CREATE ROLE peer_reader LOGIN PASSWORD '<choose-a-password>';
+GRANT CONNECT ON DATABASE <database> TO peer_reader;
+GRANT USAGE ON SCHEMA public TO peer_reader;
+GRANT SELECT ON sensor_data_virtual, sensor_data_metadata TO peer_reader;
+```
+
+The teammate then uses that role in `PEER_DATABASE_URL`. Share the password
+privately and never commit it.
 
 ## Run
 
@@ -99,16 +134,24 @@ Device IDs in `PEER_DEVICE_IDS` distinguish replicated peer records from local
 records. This keeps house ownership correct and avoids manually merging raw data
 into a centralized database.
 
-If the peer database, sharing start time, or peer device IDs are not configured,
-the service reports that the answer is local-only or that the query cannot run
-completely. It does not claim that the local database contains a complete team
-answer.
+Replicated rows dated before `SHARING_START_TIME` are ignored, so no reading
+is counted twice. Each source is fetched once per query and loaded into the AVL
+tree; every time window is then an O(log n + k) range search.
+
+Every answer reports its coverage. If the window needs pre-sharing peer history
+and the peer database cannot be read, the answer is marked **INCOMPLETE**, names
+the missing period, and the electricity comparison between houses is withheld
+instead of comparing a full house with a partial one. If no peer is configured,
+the answer is marked local-only.
 
 ## Metadata and calculations
 
 The server reads `sensor_data_metadata` and normalizes common DataNiz field
 names, including `parent_asset_uid`, `device_id`, `asset_uid`, and their
-camel-case forms. The registry associates each ID with a device name and type;
+camel-case forms. Device names and sensor units come from `customAttributes`,
+which nests device, board, and sensor entries; a name there takes priority over
+a mistyped asset type. Replicated peer readings are labelled with the peer
+database's metadata. The registry associates each ID with a device name and type;
 house and database ownership come from the database source. The registry uses
 a Python dictionary for constant-time average ID lookups. If the metadata
 does not expose a type, the registry infers common types from names such as
@@ -119,17 +162,20 @@ the contributing device names.
 
 - Moisture/humidity readings are averaged and displayed as percent relative
   humidity (`% RH`).
-- Dishwasher flow is assumed to be liters per minute. The average observed
-  flow is multiplied by `WATER_CYCLE_MINUTES`, then converted to U.S. gallons.
-  The default 60-minute duration is an estimate, not a cycle boundary detected
-  from DataNiz. Confirm it against the sensor setup and document this limitation.
-- Ammeter readings are assumed to be amps. Adjacent readings for each device
-  are integrated using the trapezoidal rule: average current × voltage × elapsed
-  hours ÷ 1000. The default voltage is 120 V and power factor is assumed to be
+- Dishwasher flow is normalized to liters per minute (metadata units L/min,
+  gal/min, and mL/min are supported; L/min is the default). The average
+  observed flow is multiplied by `WATER_CYCLE_MINUTES`, then converted to U.S.
+  gallons. DataNiz does not mark cycle boundaries, so the 60-minute cycle is an
+  assumption.
+- Ammeter readings are normalized to amps (A or mA; A is the default). Current
+  magnitude is used, because some simulated ammeters report negative values.
+  Adjacent readings for each device are integrated using the trapezoidal rule:
+  average current × voltage × elapsed hours ÷ 1000, skipping gaps longer than
+  `MAX_READING_GAP_MINUTES`. The default voltage is 120 V and power factor is assumed to be
   1.0, so kWh is an estimate rather than a meter-certified energy value.
-- Timestamps are normalized to UTC for comparisons and formatted in
-  `America/Los_Angeles` time. The abbreviation is PST or PDT depending on the
-  date's daylight-saving rules.
+- Timestamps are normalized to UTC for comparisons and displayed in PST
+  (a fixed UTC-8 offset), as the assignment requires, including dates that
+  fall in daylight-saving time.
 - “Past hour,” “past week,” and “past month” use rolling windows of one hour,
   seven days, and 30 days.
 

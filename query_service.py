@@ -79,7 +79,7 @@ def _source_counts(readings):
 
 
 def _format_short_pacific(timestamp):
-    # %Z prints PST or PDT, whichever was in effect at that moment.
+    # PACIFIC is a fixed UTC-8 offset, so %Z always prints PST.
     return timestamp.astimezone(PACIFIC).strftime("%b %d %I:%M %p %Z")
 
 

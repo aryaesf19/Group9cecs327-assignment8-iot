@@ -1,12 +1,13 @@
 """Unit conversions and Pacific-time formatting used by query_service."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
-from zoneinfo import ZoneInfo
 
 
 LITERS_PER_US_GALLON = 3.785411784
-PACIFIC = ZoneInfo("America/Los_Angeles")
+# The assignment requires results in PST, so times use a fixed UTC-8 offset
+# all year instead of switching to PDT in summer.
+PACIFIC = timezone(timedelta(hours=-8), "PST")
 
 
 def _non_negative(name, value):
@@ -86,7 +87,7 @@ def amps_to_kwh(current_amps, voltage, duration_hours, power_factor=1.0):
 
 
 def format_pacific_timestamp(timestamp):
-    """Format a timestamp in Pacific local time (PST or PDT as applicable).
+    """Format a timestamp in PST (UTC-8).
 
     Naive timestamps are interpreted as UTC, matching the database-reading
     normalization used by the data source.
